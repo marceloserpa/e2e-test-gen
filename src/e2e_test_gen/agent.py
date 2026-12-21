@@ -1,0 +1,217 @@
+"""M2: an orchestrator that delegates to three subagents: explorer, author, runner.
+
+Each subagent gets only the tools, skills and write access its job needs:
+
+| subagent | tools              | skills                | can write   |
+|----------|--------------------|-----------------------|-------------|
+| explorer | browser            | playwright-cli        | /scratch/   |
+| author   | (files only)       | playwright-conventions| /e2e/       |
+| runner   | run_playwright_tests, browser | playwright-conventions | /e2e/ |
+
+The orchestrator has the file tools, `task` (to call subagents), and the
+final_verification / update_spec_results tools (M3).
+"""
+
+import shutil
+
+from deepagents import (
+    FilesystemPermission,
+    GeneralPurposeSubagentProfile,
+    HarnessProfile,
+    SubAgent,
+    create_deep_agent,
+    register_harness_profile,
+)
+from deepagents.backends import CompositeBackend, FilesystemBackend
+from langgraph.checkpoint.memory import InMemorySaver
+
+from e2e_test_gen.browser_tool import browser
+from e2e_test_gen.config import BASE_URL, BROWSER_DIR, SCRATCH_DIR, SKILLS_DIR, TARGET_REPO
+from e2e_test_gen.models import explorer_model, strong_model
+from e2e_test_gen.playwright_runner import run_playwright_tests
+from e2e_test_gen.verification import final_verification, update_spec_results
+
+FILESYSTEM_GUIDE = f"""\
+## Filesystem
+- `/` is the repository of the app under test (running at {BASE_URL}).
+  Specs: `/specs/<feature>/task.md`. Tests: `/e2e/`.
+- `/scratch/` holds notes shared between agents in this run (e.g. `/scratch/app-map.md`).
+- `/browser/` holds files saved by the `browser` tool (snapshots, screenshots). Read-only.
+- `/skills/` holds skills. Read-only.
+- Never try to change the app's code.
+"""
+
+
+def _write_only(*paths: str) -> list[FilesystemPermission]:
+    """Permissions: never touch .env files; write only to `paths`; read anything else."""
+    return [
+        FilesystemPermission(operations=["read", "write"], paths=["/**/.env*"], mode="deny"),
+        FilesystemPermission(operations=["write"], paths=list(paths), mode="allow"),
+        FilesystemPermission(operations=["write"], paths=["/**"], mode="deny"),
+    ]
+
+
+EXPLORER: SubAgent = {
+    "name": "explorer",
+    "description": (
+        "Explores the running app in a real browser to find out how to perform and check "
+        "each acceptance criterion. Give it the spec path and the list of acceptance criteria. "
+        "It writes /scratch/app-map.md and returns a short summary. It does not write tests."
+    ),
+    "system_prompt": FILESYSTEM_GUIDE + """
+You explore a web app so that another agent can write a Playwright test for it.
+Use the `browser` tool; the `playwright-cli` skill explains its commands
+(`playwright-cli fill e6 "x"` becomes browser(command="fill", arguments=["e6", "x"])).
+
+For each acceptance criterion (AC) you are given:
+1. Perform it by hand in the browser, starting from the app's home page.
+2. Note every element you used: its role and accessible name, and the locator from the
+   "Ran Playwright code" output (e.g. getByRole('button', { name: 'Add' })).
+   Refs like e6 are useless outside this session; never write them down as locators.
+3. Note what you observed that proves the AC (text shown, checkbox state, list order),
+   plus anything surprising (timing, duplicate names that need `exact: true`).
+
+Write everything to `/scratch/app-map.md`, one section per AC, titled with the AC text.
+If an AC can't be performed in the app, say so in its section instead of guessing.
+Always close the browser when done. Reply with a 3–5 line summary, not the whole map.
+""",
+    "model": explorer_model,  # Haiku 5.5; the other agents use Sonnet 5.5
+    "tools": [browser],
+    "skills": ["/skills/browser/"],
+    "permissions": _write_only("/scratch/**"),
+}
+
+AUTHOR: SubAgent = {
+    "name": "author",
+    "description": (
+        "Writes a Playwright TypeScript test file from a spec and the app map in "
+        "/scratch/app-map.md. Give it the spec path and the target test path. It does not "
+        "run tests or open a browser."
+    ),
+    "system_prompt": FILESYSTEM_GUIDE + """
+You write Playwright TypeScript tests. Read the `playwright-conventions` skill first and
+follow it exactly.
+
+Inputs: the spec (`/specs/<feature>/task.md`) and `/scratch/app-map.md`, which holds the
+locators and observations for each acceptance criterion (AC).
+Output: the test file you are asked to write, with one `test.step` per AC whose title is
+the AC text, copied exactly.
+
+Use only locators that appear in the app map. If the map lacks something an AC needs,
+write the best test you can and list the gap in your reply.
+Reply with the file path and, per AC, one line on how it is checked.
+""",
+    "tools": [],
+    "skills": ["/skills/testing/"],
+    "permissions": _write_only("/e2e/**"),
+}
+
+RUNNER: SubAgent = {
+    "name": "runner",
+    "description": (
+        "Runs a Playwright test file, and when it fails, fixes test bugs (up to 3 attempts) "
+        "or reports app bugs. Give it the test path and the spec path. Returns pass/fail per "
+        "acceptance criterion."
+    ),
+    "system_prompt": FILESYSTEM_GUIDE + """
+You run and repair Playwright tests. Read the `playwright-conventions` skill before
+changing a test.
+
+1. Run the test with `run_playwright_tests` on the browsers you were asked for
+   (default: chromium only).
+2. If it passes, stop.
+3. If it fails, decide whose bug it is, using the error, the spec, `/scratch/app-map.md`
+   and, if needed, the app itself via `browser` (always close it afterwards):
+   - test bug (wrong locator, missing wait, wrong test data): fix the test file and
+     run again. At most 3 fix attempts in total.
+   - app bug (the app doesn't do what the acceptance criterion says): stop. Never change
+     an assertion to match wrong app behavior.
+   - flaky (passes and fails with no change): report it.
+   A failure in only one browser is usually a timing problem in the test (e.g. acting
+   before the page is ready); fix it with web-first waits, not timeouts. After a fix,
+   run on every browser you were asked for, so you don't break the others.
+
+Reply with:
+- per acceptance criterion: passed / failed (step titles are the AC texts)
+- number of fix attempts and what you changed each time
+- for failures: classification (test bug / app bug / flaky) and the essential error line
+""",
+    "tools": [run_playwright_tests, browser],
+    "skills": ["/skills/testing/"],
+    "permissions": _write_only("/e2e/**"),
+}
+
+ORCHESTRATOR_PROMPT = FILESYSTEM_GUIDE + """
+You coordinate the generation and verification of an e2e test from a feature spec. You
+do not use the browser or write tests yourself: you delegate with the `task` tool.
+
+When asked to generate a test from `/specs/<feature>/task.md`:
+1. Read the spec. List its acceptance criteria (ACs) word for word.
+2. `task` → explorer: give it the spec path and the AC list.
+3. `task` → author: give it the spec path, the target path `/e2e/<feature>.spec.ts`, and
+   any gaps the explorer reported.
+4. `task` → runner: give it the test path and the spec path (chromium).
+5. If the runner says the app map was missing or wrong for an AC, you may send the
+   explorer back once for that AC, then the author and runner again.
+6. Call `final_verification` with the spec path. It runs the test on chromium, firefox
+   and webkit, saves screenshots, and returns the status of every AC per browser.
+7. If some AC failed in a browser, or `flaky_browsers` is not empty: `task` → runner
+   once more, naming the browsers and the error, asking it to find the cause, fix the
+   test if it is a test bug (a flaky test is a test bug unless the app itself is
+   inconsistent), and run on all three browsers after any fix. Then call
+   `final_verification` again. Do this at most once.
+8. Call `update_spec_results` to write the spec's two sections:
+   - Verification Results: start from `draft_verification_results` (keep its per-browser
+     facts as they are). Under each failed AC, add one line with the classification
+     (test bug / app bug / flaky) and the reason, from the runner's analysis. End with
+     the number of fix attempts.
+   - Evidences: use `draft_evidences` as is.
+9. Final report: the test file path, pass/fail per AC and browser, fix attempts, and
+   suspected app bugs.
+
+When asked to verify the existing test for `/specs/<feature>/task.md`: skip steps 1–5
+(don't explore or rewrite the test) and do steps 6–9.
+
+When asked only to run an existing test: `task` → runner, then report its results.
+Don't change the spec.
+"""
+
+
+def _disable_general_purpose_subagent() -> None:
+    # deep agents adds a "general-purpose" subagent by default that inherits the
+    # orchestrator's setup. We want only our three specialists, so turn it off for
+    # Anthropic models. Registering merges with the built-in profile.
+    register_harness_profile(
+        "anthropic",
+        HarnessProfile(general_purpose_subagent=GeneralPurposeSubagentProfile(enabled=False)),
+    )
+
+
+def build_agent():
+    _disable_general_purpose_subagent()
+
+    BROWSER_DIR.mkdir(parents=True, exist_ok=True)
+    shutil.rmtree(SCRATCH_DIR, ignore_errors=True)  # fresh notes for every run
+    SCRATCH_DIR.mkdir(parents=True)
+
+    # One virtual filesystem, several real places behind it.
+    backend = CompositeBackend(
+        default=FilesystemBackend(root_dir=TARGET_REPO, virtual_mode=True),
+        routes={
+            "/scratch/": FilesystemBackend(root_dir=SCRATCH_DIR, virtual_mode=True),
+            "/skills/": FilesystemBackend(root_dir=SKILLS_DIR, virtual_mode=True),
+            "/browser/": FilesystemBackend(root_dir=BROWSER_DIR, virtual_mode=True),
+        },
+    )
+    return create_deep_agent(
+        model=strong_model,
+        # The orchestrator reads files, delegates, and does the final verification.
+        # It edits the spec only through update_spec_results (two sections, nothing else).
+        tools=[final_verification, update_spec_results],
+        system_prompt=ORCHESTRATOR_PROMPT,
+        subagents=[EXPLORER, AUTHOR, RUNNER],
+        backend=backend,
+        permissions=_write_only("/scratch/**"),
+        checkpointer=InMemorySaver(),
+        name="orchestrator",
+    )

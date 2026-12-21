@@ -1,0 +1,37 @@
+[project]
+name = "e2e-test-gen"
+version = "0.1.0"
+description = "Add your description here"
+readme = "README.md"
+authors = [
+    { email = "jdev.marcelo@gmail.com" }
+]
+requires-python = ">=3.13"
+dependencies = [
+    "deepagents==0.7.46",
+    "langchain>=1.0.0,<2.0",
+    "langchain-anthropic>=1.5.1,<2.0",
+    "langchain-community>=0.4.2",
+    "langchain-core>=1.6.11,<2.0",
+    "langchain-mcp-adapters>=0.3.2",
+    "langchain-ollama>=1.1.0",
+    "langchain-openai>=1.4.1,<2.0",
+    "langchain-quickjs>=0.4.1",
+    "langgraph>=1.0.0,<2.0",
+    "langgraph-cli[inmem]>=0.5.0",
+    "langsmith[sandbox]>=0.16.8,<0.17",
+    "markdown>=3.11.4",
+    "matplotlib>=3.11.0",
+    "nh3>=0.3.8",
+    "python-dotenv>=1.2.4",
+    "questionary>=2.0.0",
+    "tavily-python>=0.8.5",
+]
+
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+
+[project.scripts]
+e2e-test-gen = "e2e_test_gen:main"
