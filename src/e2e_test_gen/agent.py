@@ -7,6 +7,7 @@ Each subagent gets only the tools, skills and write access its job needs:
 | explorer | browser            | playwright-cli        | /scratch/   |
 | author   | (files only)       | playwright-conventions| /e2e/       |
 | runner   | run_playwright_tests, browser | playwright-conventions | /e2e/ |
+| reviewer | lint_test          | playwright-conventions| nothing     |
 
 The orchestrator has the file tools, `task` (to call subagents), and the
 final_verification / update_spec_results tools (M3).
@@ -27,8 +28,11 @@ from langgraph.checkpoint.memory import InMemorySaver
 
 from e2e_test_gen.browser_tool import browser
 from e2e_test_gen.config import BASE_URL, BROWSER_DIR, SCRATCH_DIR, SKILLS_DIR, TARGET_REPO
-from e2e_test_gen.models import explorer_model, strong_model
+from e2e_test_gen.config import EVAL_FIXTURES_DIR
+from e2e_test_gen.lint import lint_test
+from e2e_test_gen.models import explorer_model, reviewer_model, strong_model
 from e2e_test_gen.playwright_runner import run_playwright_tests
+from e2e_test_gen.reviewer import REVIEWER_PROMPT, ReviewResult
 from e2e_test_gen.verification import final_verification, update_spec_results
 
 FILESYSTEM_GUIDE = f"""\
@@ -47,6 +51,14 @@ def _write_only(*paths: str) -> list[FilesystemPermission]:
     return [
         FilesystemPermission(operations=["read", "write"], paths=["/**/.env*"], mode="deny"),
         FilesystemPermission(operations=["write"], paths=list(paths), mode="allow"),
+        FilesystemPermission(operations=["write"], paths=["/**"], mode="deny"),
+    ]
+
+
+def _read_only() -> list[FilesystemPermission]:
+    """Permissions: never touch .env files; no writes at all."""
+    return [
+        FilesystemPermission(operations=["read", "write"], paths=["/**/.env*"], mode="deny"),
         FilesystemPermission(operations=["write"], paths=["/**"], mode="deny"),
     ]
 
@@ -141,6 +153,21 @@ Reply with:
     "permissions": _write_only("/e2e/**"),
 }
 
+REVIEWER: SubAgent = {
+    "name": "reviewer",
+    "description": (
+        "Reviews a test that already passes: does each test.step really prove its acceptance "
+        "criterion? Give it the spec path and the test path. Returns JSON with verdict "
+        "'approve' or 'changes_requested' and findings per criterion. It changes nothing."
+    ),
+    "system_prompt": FILESYSTEM_GUIDE + REVIEWER_PROMPT,
+    "model": reviewer_model,  # Claude Opus 5.5 by default (E2E_REVIEWER_MODEL)
+    "tools": [lint_test],
+    "skills": ["/skills/testing/"],
+    "permissions": _read_only(),
+    "response_format": ReviewResult,
+}
+
 ORCHESTRATOR_PROMPT = FILESYSTEM_GUIDE + """
 You coordinate the generation and verification of an e2e test from a feature spec. You
 do not use the browser or write tests yourself: you delegate with the `task` tool.
@@ -153,24 +180,35 @@ When asked to generate a test from `/specs/<feature>/task.md`:
 4. `task` → runner: give it the test path and the spec path (chromium).
 5. If the runner says the app map was missing or wrong for an AC, you may send the
    explorer back once for that AC, then the author and runner again.
-6. Call `final_verification` with the spec path. It runs the test on chromium, firefox
+6. `task` → reviewer: give it the spec path and the test path. It returns JSON with a
+   `verdict` and findings per AC.
+   If the verdict is `changes_requested`: `task` → author with the reviewer's findings
+   (criteria that aren't ok, with reason and fix; lint errors; other issues), asking it
+   to fix only those. Then `task` → runner (chromium), then `task` → reviewer again.
+   Do this fix round at most once. Keep the last review for step 9.
+7. Call `final_verification` with the spec path. It runs the test on chromium, firefox
    and webkit, saves screenshots, and returns the status of every AC per browser.
-7. If some AC failed in a browser, or `flaky_browsers` is not empty: `task` → runner
+8. If some AC failed in a browser, or `flaky_browsers` is not empty: `task` → runner
    once more, naming the browsers and the error, asking it to find the cause, fix the
    test if it is a test bug (a flaky test is a test bug unless the app itself is
    inconsistent), and run on all three browsers after any fix. Then call
    `final_verification` again. Do this at most once.
-8. Call `update_spec_results` to write the spec's two sections:
+   If the runner changed the test here, the review from step 6 no longer applies:
+   `task` → reviewer again and use that review in step 9 (report only, no fix round).
+   Never report a review of a version of the test that is not the final one.
+9. Call `update_spec_results` to write the spec's two sections:
    - Verification Results: start from `draft_verification_results` (keep its per-browser
      facts as they are). Under each failed AC, add one line with the classification
-     (test bug / app bug / flaky) and the reason, from the runner's analysis. End with
-     the number of fix attempts.
+     (test bug / app bug / flaky) and the reason, from the runner's analysis. Under each
+     AC the last review did not mark ok, add `  - ⚠️ review: <verdict>: <reason>`, even if
+     it passed. End with the number of fix attempts and one line
+     `- Review: approved` or `- Review: changes still requested`.
    - Evidences: use `draft_evidences` as is.
-9. Final report: the test file path, pass/fail per AC and browser, fix attempts, and
-   suspected app bugs.
+10. Final report: the test file path, pass/fail per AC and browser, the review verdict,
+    fix attempts, and suspected app bugs.
 
-When asked to verify the existing test for `/specs/<feature>/task.md`: skip steps 1–5
-(don't explore or rewrite the test) and do steps 6–9.
+When asked to verify the existing test for `/specs/<feature>/task.md`: skip steps 1–6
+(don't explore, rewrite or review the test) and do steps 7–10. Leave out the Review line.
 
 When asked only to run an existing test: `task` → runner, then report its results.
 Don't change the spec.
@@ -187,6 +225,41 @@ def _disable_general_purpose_subagent() -> None:
     )
 
 
+def _backend(with_fixtures: bool = False) -> CompositeBackend:
+    """One virtual filesystem, several real places behind it."""
+    routes = {
+        "/scratch/": FilesystemBackend(root_dir=SCRATCH_DIR, virtual_mode=True),
+        "/skills/": FilesystemBackend(root_dir=SKILLS_DIR, virtual_mode=True),
+        "/browser/": FilesystemBackend(root_dir=BROWSER_DIR, virtual_mode=True),
+    }
+    if with_fixtures:
+        routes["/fixtures/"] = FilesystemBackend(root_dir=EVAL_FIXTURES_DIR, virtual_mode=True)
+    return CompositeBackend(
+        default=FilesystemBackend(root_dir=TARGET_REPO, virtual_mode=True), routes=routes
+    )
+
+
+def build_reviewer_agent():
+    """The reviewer on its own, for `e2e-test-gen review` and the reviewer eval.
+
+    Same prompt, model, tools and output format as the REVIEWER subagent, plus read access
+    to /fixtures/ (test files with known flaws). It does not clear /scratch/.
+    """
+    _disable_general_purpose_subagent()
+    return create_deep_agent(
+        model=reviewer_model,
+        tools=[lint_test],
+        system_prompt=FILESYSTEM_GUIDE
+        + "- `/fixtures/` holds test files used to evaluate you. Read-only.\n"
+        + REVIEWER_PROMPT,
+        skills=["/skills/testing/"],
+        backend=_backend(with_fixtures=True),
+        permissions=_read_only(),
+        response_format=ReviewResult,
+        name="reviewer",
+    )
+
+
 def build_agent():
     _disable_general_purpose_subagent()
 
@@ -194,23 +267,14 @@ def build_agent():
     shutil.rmtree(SCRATCH_DIR, ignore_errors=True)  # fresh notes for every run
     SCRATCH_DIR.mkdir(parents=True)
 
-    # One virtual filesystem, several real places behind it.
-    backend = CompositeBackend(
-        default=FilesystemBackend(root_dir=TARGET_REPO, virtual_mode=True),
-        routes={
-            "/scratch/": FilesystemBackend(root_dir=SCRATCH_DIR, virtual_mode=True),
-            "/skills/": FilesystemBackend(root_dir=SKILLS_DIR, virtual_mode=True),
-            "/browser/": FilesystemBackend(root_dir=BROWSER_DIR, virtual_mode=True),
-        },
-    )
     return create_deep_agent(
         model=strong_model,
         # The orchestrator reads files, delegates, and does the final verification.
         # It edits the spec only through update_spec_results (two sections, nothing else).
         tools=[final_verification, update_spec_results],
         system_prompt=ORCHESTRATOR_PROMPT,
-        subagents=[EXPLORER, AUTHOR, RUNNER],
-        backend=backend,
+        subagents=[EXPLORER, AUTHOR, RUNNER, REVIEWER],
+        backend=_backend(),
         permissions=_write_only("/scratch/**"),
         checkpointer=InMemorySaver(),
         name="orchestrator",

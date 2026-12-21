@@ -3,7 +3,12 @@
 import os
 from pathlib import Path
 
+from dotenv import load_dotenv
+
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
+
+# Load .env before reading any setting below, whichever module imports config first.
+load_dotenv(dotenv_path=PROJECT_ROOT / ".env", override=True)
 
 TARGET_REPO = Path(
     os.environ.get("E2E_TARGET_REPO", PROJECT_ROOT.parent / "todo-list-playwright-lab")
@@ -24,6 +29,13 @@ SKILLS_DIR = PROJECT_ROOT / "skills"
 # playwright-cli writes snapshots and screenshots into its working directory.
 # Mounted read-only into the agent's filesystem at /browser/.
 BROWSER_DIR = PROJECT_ROOT / ".e2e-gen" / "browser"
+
+# Model for the reviewer subagent. Any LangChain "provider:model" string works,
+# e.g. "openai:<model>" (needs OPENAI_API_KEY and permission to send code to OpenAI).
+REVIEWER_MODEL = os.environ.get("E2E_REVIEWER_MODEL", "anthropic:claude-opus-5-5")
+
+# Test files with known flaws, used to evaluate the reviewer. Mounted at /fixtures/.
+EVAL_FIXTURES_DIR = PROJECT_ROOT / "evals" / "reviewer" / "fixtures"
 
 # Shared notes between subagents (e.g. the app map). Mounted at /scratch/.
 # On disk so you can inspect it after a run; cleared at the start of each run.
