@@ -55,6 +55,7 @@ The agent writes **only** the last two sections and leaves everything above them
 | **Explorer** subagent (Claude Haiku 5.5; the others use Claude Sonnet 5.5) | `browser` tool (wraps `playwright-cli`, `localhost:3000` only) + `playwright-cli` skill | running app | `/scratch/app-map.md` only |
 | **Author** subagent | file tools + `playwright-conventions` skill (no browser, can't run tests) | `task.md`, app map | `/e2e/**` only |
 | **Runner/healer** subagent | `run_playwright_tests`, `browser` (to re-check the app), file tools + `playwright-conventions` skill | JSON results, error messages, app map | `/e2e/**` only |
+| **Reviewer** subagent (Claude Opus 5.5, set by `E2E_REVIEWER_MODEL`) | `lint_test`, file tools + `playwright-conventions` skill | spec, test, app map, app source | nothing (read-only) |
 
 Each subagent's tools, skills and write permissions are set separately in `agent.py`, so these limits are enforced, not just requested in the prompt. deep agents' default `general-purpose` subagent is turned off (it would inherit the orchestrator's setup and be a way around the limits).
 
@@ -64,20 +65,22 @@ Each subagent's tools, skills and write permissions are set separately in `agent
 flowchart TD
     U["User: path to specs/feature/task.md"] --> PRE{"Pre-check: playwright-cli installed, GET localhost:3000 returns 200 and page has the New todo input?"}
     PRE -- no --> STOP["Stop: ask user to run yarn dev - no tokens spent"]
-    PRE -- yes --> O["Orchestrator: parse requirements + acceptance criteria"]
+    PRE -- yes --> O["Orchestrator: parse requirements + acceptance criteria<br/><i>Claude Sonnet 5.5</i>"]
 
-    O -->|"task()"| E["Explorer subagent - playwright-cli on localhost:3000"]
+    O -->|"task()"| E["Explorer subagent - playwright-cli on localhost:3000<br/><i>Claude Haiku 5.5</i>"]
     E --> AM[("/scratch/app-map.md: elements, labels, states per AC")]
-    AM --> A["Author subagent - playwright-conventions skill"]
+    AM --> A["Author subagent - playwright-conventions skill<br/><i>Claude Sonnet 5.5</i>"]
     A --> T[("e2e/feature.spec.ts - one test.step per AC + screenshot")]
-    T --> R["Runner / healer subagent"]
+    T --> R["Runner / healer subagent<br/><i>Claude Sonnet 5.5</i>"]
 
     R --> RUN["run_playwright_tests: chromium only"]
     RUN --> RES{"All steps pass?"}
     RES -- no --> CLS{"Classify failure"}
     CLS -- "test bug and attempts left" --> FIX["edit_file: fix spec"] --> RUN
     CLS -- "app bug / flaky / attempts exhausted" --> FINAL
-    RES -- yes --> FINAL["run_playwright_tests: chromium + firefox + webkit"]
+    RES -- yes --> REV["Reviewer subagent - lint_test + does each step prove its AC?<br/><i>Claude Opus 5.5</i>"]
+    REV -- "changes requested (once)" --> A
+    REV -- approve --> FINAL["run_playwright_tests: chromium + firefox + webkit"]
 
     FINAL --> EV[("specs/feature/evidence/*.png")]
     FINAL --> O
@@ -86,7 +89,7 @@ flowchart TD
 
     classDef agent fill:#c8e6c9,stroke:#2e7d32,color:#000
     classDef code fill:#e3f2fd,stroke:#1565c0,color:#000
-    class O,E,A,R agent
+    class O,E,A,R,REV agent
     class PRE,STOP code
 ```
 
@@ -159,6 +162,22 @@ How it's split between code and agent:
 - **Agent (orchestrator):** if anything failed or was flaky, sends the runner back once with the failing browsers, verifies again, then adds the classification (test bug / app bug / flaky) to the draft.
 - **Code (`update_spec_results` tool):** replaces only the two sections; everything above them stays byte for byte.
 
+### Reviewer: does the test actually prove the spec?
+
+A passing test isn't necessarily a good one: an assertion can be too weak to catch the bug the acceptance criterion is about. Two layers check for that after the runner gets a pass:
+
+1. **`lint_test` (code, no LLM):** fixed rules. Errors: `waitForTimeout`, CSS/XPath locators, snapshot refs, hard-coded URLs, `.only`, `expect` inside `try`, a criterion with no step of the same title. Warnings: `toPass`, custom timeouts, `.first()/.nth()`, `force: true`.
+2. **`reviewer` subagent (Claude Opus 5.5):** read-only. For each criterion it names a realistic app bug the step must catch, then rates the step `ok`, `weak`, `wrong` or `missing`, with a code fix. Its answer is structured (`ReviewResult`, via `response_format`), so the orchestrator can act on it.
+
+On `changes_requested`, the orchestrator sends the findings to the author once, then the runner and reviewer again. If the test changes later (a fix after the 3-browser run), the reviewer runs again so the spec never reports a review of an older version. Criteria still flagged go into Verification Results as `⚠️ review: …`.
+
+**Evaluating the reviewer:** `evals/reviewer/fixtures/` has the add-todo test once without flaws and 5 times with one known flaw each (weak filter check, order not checked, no assertion after marking done, `toPass` workaround, CSS locator). `run_eval.py` checks the verdict and that the right criterion is flagged. Opus 5.5 scores 6/6 in about 25 seconds. To compare another model, e.g. an OpenAI one (needs `OPENAI_API_KEY` and permission to send code to OpenAI):
+
+```bash
+uv run python evals/reviewer/run_eval.py
+E2E_REVIEWER_MODEL=openai:<model> uv run python evals/reviewer/run_eval.py
+```
+
 ## Rules and approval
 
 | Action | Allowed? |
@@ -175,7 +194,7 @@ Approval (`interrupt_on`) is set per tool, not per command. That's why test runs
 ```mermaid
 sequenceDiagram
     box #c8e6c9 Agent
-        participant Ag as Orchestrator
+        participant Ag as Orchestrator (Claude Sonnet 5.5)
     end
     participant MW as Approval middleware
     participant CP as Checkpointer
@@ -223,6 +242,8 @@ yarn dev
 # in this repo
 uv run e2e-test-gen generate specs/add-todo/task.md        # explore, write e2e/add-todo.spec.ts, run, fix, fill results
 uv run e2e-test-gen verify specs/add-todo/task.md          # re-verify the existing test on 3 browsers, fix, fill results
+uv run e2e-test-gen review specs/add-todo/task.md          # review the existing test, change nothing
+uv run e2e-test-gen review specs/add-todo/task.md --test /fixtures/order-weak.spec.ts
 uv run e2e-test-gen run e2e/add-todo.spec.ts                # run an existing test (chromium)
 uv run e2e-test-gen run e2e/add-todo.spec.ts --project chromium --project firefox --project webkit
 ```
@@ -246,6 +267,8 @@ Code layout (`src/e2e_test_gen/`):
 | `playwright_runner.py` | `run_playwright_tests` tool: runs one spec, turns Playwright's JSON report into a compact summary |
 | `verification.py` | `final_verification` and `update_spec_results` tools (M3) |
 | `spec_file.py` | Parses acceptance criteria from `task.md` and replaces only the result sections |
+| `lint.py` | `lint_test` tool: fixed rules for generated tests |
+| `reviewer.py` | Reviewer prompt and its structured output (`ReviewResult`) |
 | `browser_tool.py` | `browser` tool: wraps `playwright-cli` with the command, flag and URL allowlists |
 | `agent.py` | Orchestrator plus the explorer, author and runner subagents, each with its own tools, skills and write permissions; `CompositeBackend` |
 | `config.py`, `models.py` | Settings and model setup |
@@ -267,4 +290,5 @@ Agent filesystem (`CompositeBackend`):
 | M1 ✅ | Add the `browser` tool (playwright-cli) and its skill; generate and run a test for a simple spec (e.g. add todo / mark as done) |
 | M2 ✅ | Split into explorer, author and runner subagents; add the `playwright-conventions` skill and write permissions |
 | M3 ✅ | Heal loop and final run on all 3 browsers (one retry, flaky detection); fill in `Verification Results` / `Evidences` in `task.md` with screenshots in `specs/<feature>/evidence/` |
-| M4 | `specs/drag-n-drop` end to end. Evals: does each AC map to a step, do the tests catch a deliberately broken app, are locators role- or label-based |
+| Reviewer ✅ | `lint_test` + Opus 5.5 reviewer subagent in the loop; reviewer eval (6/6) |
+| M4 | `specs/drag-n-drop` end to end. Evals: do the tests catch a deliberately broken app |

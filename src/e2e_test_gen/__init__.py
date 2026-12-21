@@ -70,6 +70,40 @@ def _build_request(args: argparse.Namespace) -> str:
     return f"Run the existing test {args.spec} on: {', '.join(projects)}. Report the results."
 
 
+def review_test(spec: str, test: str | None = None):
+    """Run the reviewer on its own. Returns a ReviewResult. Used by the CLI and the eval."""
+    from e2e_test_gen.agent import build_reviewer_agent
+
+    feature = PurePosixPath(spec.lstrip("/")).parent.name
+    test = test or f"/e2e/{feature}.spec.ts"
+    spec = "/" + spec.lstrip("/")
+    result = build_reviewer_agent().invoke({
+        "messages": [{"role": "user", "content": f"Review the test {test} against the spec {spec}."}]
+    })
+    return result["structured_response"]
+
+
+def _review(args: argparse.Namespace) -> None:
+    from e2e_test_gen.precheck import check_target_repo
+
+    repo = check_target_repo()
+    if not repo.ok:
+        sys.exit(f"❌ {repo.name}: {repo.detail}")
+    review = review_test(args.spec, args.test)
+    icon = {"ok": "✅", "weak": "⚠️", "wrong": "❌", "missing": "❌"}
+    print(f"\nVerdict: {review.verdict}\n{review.summary}\n")
+    for c in review.criteria:
+        print(f"{icon[c.verdict]} {c.verdict:7} {c.ac}")
+        if c.verdict != "ok":
+            print(f"    must catch: {c.bug_that_should_fail_it}\n    reason: {c.reason}")
+            if c.fix:
+                print(f"    fix: {c.fix}")
+    for e in review.lint_errors:
+        print(f"❌ lint: {e}")
+    for i in review.other_issues:
+        print(f"⚠️ {i}")
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(prog="e2e-test-gen", description="Generate and run Playwright e2e tests with a deep agent.")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -80,7 +114,14 @@ def main() -> None:
     run = sub.add_parser("run", help="run an existing test and report")
     run.add_argument("spec", help="e.g. e2e/example.spec.ts")
     run.add_argument("--project", action="append", dest="projects", choices=["chromium", "firefox", "webkit"])
+    rev = sub.add_parser("review", help="review the existing test for specs/<feature>/task.md (changes nothing)")
+    rev.add_argument("spec")
+    rev.add_argument("--test", help="test to review instead of e2e/<feature>.spec.ts, e.g. /fixtures/order-weak.spec.ts")
     args = parser.parse_args()
+
+    if args.command == "review":
+        _review(args)
+        return
     request = _build_request(args)
 
     # Imported here so `--help` works without API keys or heavy imports.
