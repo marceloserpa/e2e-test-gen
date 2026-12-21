@@ -217,12 +217,14 @@ Don't change the spec.
 
 def _disable_general_purpose_subagent() -> None:
     # deep agents adds a "general-purpose" subagent by default that inherits the
-    # orchestrator's setup. We want only our three specialists, so turn it off for
-    # Anthropic models. Registering merges with the built-in profile.
-    register_harness_profile(
-        "anthropic",
-        HarnessProfile(general_purpose_subagent=GeneralPurposeSubagentProfile(enabled=False)),
-    )
+    # orchestrator's setup. We want only our specialists, so turn it off for
+    # Anthropic and OpenAI models (the reviewer can run on OpenAI via
+    # E2E_REVIEWER_MODEL). Registering merges with the built-in profile.
+    for provider in ("anthropic", "openai"):
+        register_harness_profile(
+            provider,
+            HarnessProfile(general_purpose_subagent=GeneralPurposeSubagentProfile(enabled=False)),
+        )
 
 
 def _backend(with_fixtures: bool = False) -> CompositeBackend:
