@@ -47,6 +47,14 @@ A spec is `specs/<feature>/task.md` in the target repo, for example `specs/drag-
 
 The agent writes **only** the last two sections and leaves everything above them unchanged.
 
+### Or describe the scenario in text
+
+```bash
+uv run e2e-test-gen generate --text "Add two todos, mark the first as done, and check that the Active filter only shows the second"
+```
+
+After the pre-check, Claude Sonnet 5.5 turns the text into a spec in the format above. It is printed, and written to `specs/<feature>/task.md` only if you answer `y`; then `generate` carries on as usual. An existing spec or test is never overwritten (the new one is named `<feature>-2`, and so on). Check the acceptance criteria before confirming, because they define what "passing" means. To change them later, edit the file and run `generate specs/<feature>/task.md`.
+
 ## Architecture
 
 | Agent | Tools | Reads | Writes |
@@ -63,9 +71,15 @@ Each subagent's tools, skills and write permissions are set separately in `agent
 
 ```mermaid
 flowchart TD
-    U["User: path to specs/feature/task.md"] --> PRE{"Pre-check: playwright-cli installed, GET localhost:3000 returns 200 and page has the New todo input?"}
+    U["User: path to specs/feature/task.md, or --text scenario"] --> PRE{"Pre-check: playwright-cli installed, GET localhost:3000 returns 200 and page has the New todo input?"}
     PRE -- no --> STOP["Stop: ask user to run yarn dev - no tokens spent"]
-    PRE -- yes --> O["Orchestrator: parse requirements + acceptance criteria<br/><i>Claude Sonnet 5.5</i>"]
+    PRE -- yes --> SRC{"--text given?"}
+    SRC -- yes --> D["Draft spec from the text<br/><i>one call to Claude Sonnet 5.5</i>"]
+    D --> C{"User confirms?"}
+    C -- no --> CANCEL["Stop: nothing written"]
+    C -- yes --> W["Write specs/feature/task.md"]
+    W --> O
+    SRC -- no --> O["Orchestrator: parse requirements + acceptance criteria<br/><i>Claude Sonnet 5.5</i>"]
 
     O -->|"task()"| E["Explorer subagent - playwright-cli on localhost:3000<br/><i>Claude Haiku 5.5</i>"]
     E --> AM[("/scratch/app-map.md: elements, labels, states per AC")]
@@ -90,10 +104,12 @@ flowchart TD
     classDef agent fill:#c8e6c9,stroke:#2e7d32,color:#000
     classDef code fill:#e3f2fd,stroke:#1565c0,color:#000
     class O,E,A,R,REV agent
-    class PRE,STOP code
+    class D llm
+    class PRE,STOP,CANCEL,W code
+    classDef llm fill:#fff9c4,stroke:#f9a825,color:#000
 ```
 
-Green boxes are agents; blue boxes are plain code with no LLM involved.
+Green boxes are agents; the yellow box is a single model call, not an agent; blue boxes are plain code with no LLM involved.
 
 ### Pre-check: is the app running?
 
@@ -241,6 +257,7 @@ yarn dev
 
 # in this repo
 uv run e2e-test-gen generate specs/add-todo/task.md        # explore, write e2e/add-todo.spec.ts, run, fix, fill results
+uv run e2e-test-gen generate --text "add a todo and ..."    # same, starting from a scenario in plain text
 uv run e2e-test-gen verify specs/add-todo/task.md          # re-verify the existing test on 3 browsers, fix, fill results
 uv run e2e-test-gen review specs/add-todo/task.md          # review the existing test, change nothing
 uv run e2e-test-gen review specs/add-todo/task.md --test /fixtures/order-weak.spec.ts
@@ -266,6 +283,7 @@ Code layout (`src/e2e_test_gen/`):
 | `precheck.py` | Target repo exists, `playwright-cli` installed, app up and the right one |
 | `playwright_runner.py` | `run_playwright_tests` tool: runs one spec, turns Playwright's JSON report into a compact summary |
 | `verification.py` | `final_verification` and `update_spec_results` tools (M3) |
+| `scenario.py` | `generate --text`: drafts `task.md` from plain text and asks before writing it |
 | `spec_file.py` | Parses acceptance criteria from `task.md` and replaces only the result sections |
 | `lint.py` | `lint_test` tool: fixed rules for generated tests |
 | `reviewer.py` | Reviewer prompt and its structured output (`ReviewResult`) |

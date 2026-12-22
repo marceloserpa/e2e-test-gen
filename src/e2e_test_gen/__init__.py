@@ -1,6 +1,7 @@
 """CLI entry point.
 
   e2e-test-gen generate specs/add-todo/task.md   # explore, write e2e/add-todo.spec.ts, run, fix, fill results
+  e2e-test-gen generate --text "add two todos..." # draft the spec from text, confirm, then generate
   e2e-test-gen verify specs/add-todo/task.md     # re-verify the existing test on all browsers, fix, fill results
   e2e-test-gen run e2e/example.spec.ts [--project chromium ...]
 """
@@ -114,7 +115,9 @@ def main() -> None:
     parser = argparse.ArgumentParser(prog="e2e-test-gen", description="Generate and run Playwright e2e tests with a deep agent.")
     sub = parser.add_subparsers(dest="command", required=True)
     gen = sub.add_parser("generate", help="generate a test from specs/<feature>/task.md")
-    gen.add_argument("spec")
+    source = gen.add_mutually_exclusive_group(required=True)
+    source.add_argument("spec", nargs="?")
+    source.add_argument("--text", help="describe the scenario instead of passing a spec file")
     ver = sub.add_parser("verify", help="re-verify the existing test for specs/<feature>/task.md and update its results")
     ver.add_argument("spec")
     run = sub.add_parser("run", help="run an existing test and report")
@@ -128,8 +131,6 @@ def main() -> None:
     if args.command == "review":
         _review(args)
         return
-    request = _build_request(args)
-
     # Imported here so `--help` works without API keys or heavy imports.
     from e2e_test_gen.precheck import run_prechecks
 
@@ -140,6 +141,16 @@ def main() -> None:
     if not all(r.ok for r in results):
         print("Pre-check failed; agent not started (no tokens spent).")
         sys.exit(1)
+
+    # After the pre-check, so no tokens are spent on a scenario if the app is down.
+    if args.command == "generate" and args.text is not None:
+        from e2e_test_gen.scenario import create_spec
+
+        try:
+            args.spec = create_spec(args.text)
+        except ValueError as e:
+            sys.exit(f"❌ {e}")
+    request = _build_request(args)
 
     from e2e_test_gen.agent import build_agent
     from e2e_test_gen.browser_tool import close_session
