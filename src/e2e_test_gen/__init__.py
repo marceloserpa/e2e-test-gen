@@ -1,7 +1,6 @@
 """CLI entry point.
 
-  e2e-test-gen generate specs/add-todo/task.md   # explore, write e2e/add-todo.spec.ts, run, fix, fill results
-  e2e-test-gen generate --text "add two todos..." # draft the spec from text, confirm, then generate
+  e2e-test-gen generate --text "add two todos..." # draft specs/<feature>/task.md, confirm, write the test, run, fix
   e2e-test-gen verify specs/add-todo/task.md     # re-verify the existing test on all browsers, fix, fill results
   e2e-test-gen run e2e/example.spec.ts [--project chromium ...]
 """
@@ -114,10 +113,8 @@ def _review(args: argparse.Namespace) -> None:
 def main() -> None:
     parser = argparse.ArgumentParser(prog="e2e-test-gen", description="Generate and run Playwright e2e tests with a deep agent.")
     sub = parser.add_subparsers(dest="command", required=True)
-    gen = sub.add_parser("generate", help="generate a test from specs/<feature>/task.md")
-    source = gen.add_mutually_exclusive_group(required=True)
-    source.add_argument("spec", nargs="?")
-    source.add_argument("--text", help="describe the scenario instead of passing a spec file")
+    gen = sub.add_parser("generate", help="generate a test from a scenario described in text")
+    gen.add_argument("--text", required=True, help="the test scenario, in plain text")
     ver = sub.add_parser("verify", help="re-verify the existing test for specs/<feature>/task.md and update its results")
     ver.add_argument("spec")
     run = sub.add_parser("run", help="run an existing test and report")
@@ -143,7 +140,7 @@ def main() -> None:
         sys.exit(1)
 
     # After the pre-check, so no tokens are spent on a scenario if the app is down.
-    if args.command == "generate" and args.text is not None:
+    if args.command == "generate":
         from e2e_test_gen.scenario import create_spec
 
         try:
