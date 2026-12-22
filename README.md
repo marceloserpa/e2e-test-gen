@@ -263,14 +263,6 @@ uv run e2e-test-gen run e2e/add-todo.spec.ts                # run an existing te
 uv run e2e-test-gen run e2e/add-todo.spec.ts --project chromium --project firefox --project webkit
 ```
 
-To start a feature over (deletes its generated test, evidence and the explorer's notes, and empties the spec's result sections):
-
-```bash
-scripts/reset-feature.sh                 # add-todo
-scripts/reset-feature.sh drag-n-drop     # any feature
-scripts/reset-feature.sh --dry-run       # show what would be removed
-```
-
 Settings (env vars or `.env`): `ANTHROPIC_API_KEY` (orchestrator, explorer, author, runner), `OPENAI_API_KEY` (reviewer; it sends the spec and the test to OpenAI), `E2E_REVIEWER_MODEL` (default `openai:gpt-6.2-sol`; any LangChain `provider:model`, e.g. `anthropic:claude-opus-5-5`), `E2E_TARGET_REPO` (default `../todo-list-playwright-lab`), `E2E_BASE_URL` (default `http://localhost:3000`), `E2E_APP_MARKER`.
 
 Code layout (`src/e2e_test_gen/`):
