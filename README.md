@@ -71,9 +71,15 @@ Each subagent's tools, skills and write permissions are set separately in `agent
 
 ```mermaid
 flowchart TD
-    U["User: path to specs/feature/task.md"] --> PRE{"Pre-check: playwright-cli installed, GET localhost:3000 returns 200 and page has the New todo input?"}
+    U["User: path to specs/feature/task.md, or --text scenario"] --> PRE{"Pre-check: playwright-cli installed, GET localhost:3000 returns 200 and page has the New todo input?"}
     PRE -- no --> STOP["Stop: ask user to run yarn dev - no tokens spent"]
-    PRE -- yes --> O["Orchestrator: parse requirements + acceptance criteria<br/><i>Claude Sonnet 5.5</i>"]
+    PRE -- yes --> SRC{"--text given?"}
+    SRC -- yes --> D["Draft spec from the text<br/><i>one call to Claude Sonnet 5.5</i>"]
+    D --> C{"User confirms?"}
+    C -- no --> CANCEL["Stop: nothing written"]
+    C -- yes --> W["Write specs/feature/task.md"]
+    W --> O
+    SRC -- no --> O["Orchestrator: parse requirements + acceptance criteria<br/><i>Claude Sonnet 5.5</i>"]
 
     O -->|"task()"| E["Explorer subagent - playwright-cli on localhost:3000<br/><i>Claude Haiku 5.5</i>"]
     E --> AM[("/scratch/app-map.md: elements, labels, states per AC")]
@@ -98,10 +104,12 @@ flowchart TD
     classDef agent fill:#c8e6c9,stroke:#2e7d32,color:#000
     classDef code fill:#e3f2fd,stroke:#1565c0,color:#000
     class O,E,A,R,REV agent
-    class PRE,STOP code
+    class D llm
+    class PRE,STOP,CANCEL,W code
+    classDef llm fill:#fff9c4,stroke:#f9a825,color:#000
 ```
 
-Green boxes are agents; blue boxes are plain code with no LLM involved.
+Green boxes are agents; the yellow box is a single model call, not an agent; blue boxes are plain code with no LLM involved.
 
 ### Pre-check: is the app running?
 
