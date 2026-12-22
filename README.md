@@ -1,6 +1,6 @@
 # e2e-test-gen
 
-POC for learning [LangChain Deep Agents](https://docs.langchain.com/oss/python/deepagents/overview): an agent that reads a feature spec, generates a **Playwright + TypeScript** e2e test for it, runs the test, and writes the verification results and evidence back into the spec.
+POC for learning [LangChain Deep Agents](https://docs.langchain.com/oss/python/deepagents/overview): an agent that takes a test scenario in plain text, saves it as a feature spec, generates a **Playwright + TypeScript** e2e test for it, runs the test, and writes the verification results and evidence back into the spec.
 
 Target project: [`../todo-list-playwright-lab`](../todo-list-playwright-lab) (Next.js todo app with Playwright already installed).
 
@@ -21,7 +21,15 @@ specs/<feature>/task.md  ──▶  agent  ──▶  e2e/<feature>.spec.ts     
 4. **Run** the test and fix it if the test itself is wrong (never the app).
 5. **Report** by filling in `Verification Results` and `Evidences` in the same `task.md`.
 
-## Spec format (input)
+## Input: a scenario in text
+
+```bash
+uv run e2e-test-gen generate --text "Add two todos, mark the first as done, and check that the Active filter only shows the second"
+```
+
+After the pre-check, Claude Sonnet 5.5 turns the text into a spec. It is printed, and written to `specs/<feature>/task.md` only if you answer `y`; then the agents start from that file. An existing spec or test is never overwritten (the new one is named `<feature>-2`, and so on). Check the acceptance criteria before confirming, because they define what "passing" means. `generate` doesn't read an existing spec file: `verify` and `review` do.
+
+## Spec format
 
 A spec is `specs/<feature>/task.md` in the target repo, for example `specs/drag-n-drop/task.md`:
 
@@ -47,14 +55,6 @@ A spec is `specs/<feature>/task.md` in the target repo, for example `specs/drag-
 
 The agent writes **only** the last two sections and leaves everything above them unchanged.
 
-### Or describe the scenario in text
-
-```bash
-uv run e2e-test-gen generate --text "Add two todos, mark the first as done, and check that the Active filter only shows the second"
-```
-
-After the pre-check, Claude Sonnet 5.5 turns the text into a spec in the format above. It is printed, and written to `specs/<feature>/task.md` only if you answer `y`; then `generate` carries on as usual. An existing spec or test is never overwritten (the new one is named `<feature>-2`, and so on). Check the acceptance criteria before confirming, because they define what "passing" means. To change them later, edit the file and run `generate specs/<feature>/task.md`.
-
 ## Architecture
 
 | Agent | Tools | Reads | Writes |
@@ -71,15 +71,14 @@ Each subagent's tools, skills and write permissions are set separately in `agent
 
 ```mermaid
 flowchart TD
-    U["User: path to specs/feature/task.md, or --text scenario"] --> PRE{"Pre-check: playwright-cli installed, GET localhost:3000 returns 200 and page has the New todo input?"}
+    U["User: --text scenario"] --> PRE{"Pre-check: playwright-cli installed, GET localhost:3000 returns 200 and page has the New todo input?"}
     PRE -- no --> STOP["Stop: ask user to run yarn dev - no tokens spent"]
-    PRE -- yes --> SRC{"--text given?"}
-    SRC -- yes --> D["Draft spec from the text<br/><i>one call to Claude Sonnet 5.5</i>"]
+    PRE -- yes --> D["Draft spec from the text<br/><i>one call to Claude Sonnet 5.5</i>"]
     D --> C{"User confirms?"}
     C -- no --> CANCEL["Stop: nothing written"]
     C -- yes --> W["Write specs/feature/task.md"]
     W --> O
-    SRC -- no --> O["Orchestrator: parse requirements + acceptance criteria<br/><i>Claude Sonnet 5.5</i>"]
+    O["Orchestrator: parse requirements + acceptance criteria<br/><i>Claude Sonnet 5.5</i>"]
 
     O -->|"task()"| E["Explorer subagent - playwright-cli on localhost:3000<br/><i>Claude Haiku 5.5</i>"]
     E --> AM[("/scratch/app-map.md: elements, labels, states per AC")]
@@ -256,8 +255,7 @@ Every test run then starts the app on its own, and the explorer and the tests us
 yarn dev
 
 # in this repo
-uv run e2e-test-gen generate specs/add-todo/task.md        # explore, write e2e/add-todo.spec.ts, run, fix, fill results
-uv run e2e-test-gen generate --text "add a todo and ..."    # same, starting from a scenario in plain text
+uv run e2e-test-gen generate --text "add a todo and ..."    # draft the spec, confirm, write the test, run, fix, fill results
 uv run e2e-test-gen verify specs/add-todo/task.md          # re-verify the existing test on 3 browsers, fix, fill results
 uv run e2e-test-gen review specs/add-todo/task.md          # review the existing test, change nothing
 uv run e2e-test-gen review specs/add-todo/task.md --test /fixtures/order-weak.spec.ts
@@ -283,7 +281,7 @@ Code layout (`src/e2e_test_gen/`):
 | `precheck.py` | Target repo exists, `playwright-cli` installed, app up and the right one |
 | `playwright_runner.py` | `run_playwright_tests` tool: runs one spec, turns Playwright's JSON report into a compact summary |
 | `verification.py` | `final_verification` and `update_spec_results` tools (M3) |
-| `scenario.py` | `generate --text`: drafts `task.md` from plain text and asks before writing it |
+| `scenario.py` | `generate`: drafts `task.md` from plain text and asks before writing it |
 | `spec_file.py` | Parses acceptance criteria from `task.md` and replaces only the result sections |
 | `lint.py` | `lint_test` tool: fixed rules for generated tests |
 | `reviewer.py` | Reviewer prompt and its structured output (`ReviewResult`) |

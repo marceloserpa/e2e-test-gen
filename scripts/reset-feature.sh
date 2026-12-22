@@ -73,4 +73,5 @@ if [[ $DRY_RUN -eq 0 ]]; then
   mv "$tmp" "$SPEC"
 fi
 
-echo "Done. Run: uv run e2e-test-gen generate specs/$FEATURE/task.md"
+echo "Done. specs/$FEATURE/task.md is kept, but 'generate --text' won't reuse it (it would create $FEATURE-2)."
+echo "To generate under the same name, delete specs/$FEATURE/ yourself first."
