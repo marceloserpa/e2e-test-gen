@@ -32,6 +32,27 @@ Scope locators when names repeat, e.g. `page.getByRole('listitem').filter({ hasT
 - To check order, assert the whole list at once: `await expect(page.getByRole('listitem')).toHaveText(['A', 'B'])`.
 - Never use `page.waitForTimeout`. Never wrap assertions in try/catch.
 
+## Playwright best practices
+
+- Every assertion retries: assert on the locator (`await expect(items).toHaveCount(2)`), never on a value you read once (`expect(await items.count()).toBe(2)`, `expect(await el.isVisible()).toBe(true)`, `expect(await el.textContent())...`).
+- Wait for states through actions and web-first assertions. No `waitForSelector`, `waitForLoadState('networkidle')`, `waitForTimeout` or polling loops.
+- No legacy element handles: no `page.$`, `page.$$`, `elementHandle`, `page.evaluate` to click or read the DOM.
+- No `force: true`, and no `.first()` / `.nth()` to dodge an ambiguous locator: make the locator unique instead.
+- No conditional logic (`if`, `try/catch`) deciding what the test checks. A test does the same thing on every run.
+- Don't change timeouts per assertion or per test to make a slow step pass; find what it waits for.
+- Name a locator once with `const` when it is used more than once; keep locators next to the step that first needs them.
+- No `test.only`, no `test.skip` or `test.fixme` left in a generated test, no `console.log`.
+
+## TypeScript practices
+
+- `await` every Playwright call that returns a promise (actions, `expect(locator)…`, `test.step`, `page.goto`). A missing `await` is a floating promise: the test moves on before the action happens, and failures are lost.
+- No `any`, no `as` casts, no non-null assertions (`!`), no `@ts-ignore` / `@ts-expect-error`.
+- `const` by default; `let` only for a variable that is reassigned. Never `var`.
+- No unused imports, variables or parameters, and no commented-out code.
+- Import only from `@playwright/test`. Use `import { test, expect } from '@playwright/test'`, not `require`.
+- Helpers (if any) have typed parameters and return types, e.g. `async function addTodo(page: Page, title: string): Promise<void>`.
+- Strings in one consistent quote style; template literals only when interpolating.
+
 ## Evidence
 
 At the end of each step, attach a screenshot:

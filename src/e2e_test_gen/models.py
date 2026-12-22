@@ -11,7 +11,8 @@ strong_model = init_chat_model(
     "anthropic:claude-sonnet-5-5", timeout=120, max_retries=2, streaming=True
 )
 
-# Reviewer: Claude Opus 5.5 by default, stronger than the Sonnet that writes the tests.
+# Reviewer: OpenAI gpt-6.2-sol by default, a different model family from the Claude
+# models that write the tests.
 # Override with E2E_REVIEWER_MODEL (any LangChain "provider:model" string).
 from e2e_test_gen.config import REVIEWER_MODEL  # noqa: E402
 
