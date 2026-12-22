@@ -4,6 +4,43 @@ POC for learning [LangChain Deep Agents](https://docs.langchain.com/oss/python/d
 
 Target project: [`../todo-list-playwright-lab`](../todo-list-playwright-lab) (Next.js todo app with Playwright already installed).
 
+## High level view
+
+You describe a scenario in plain text. The tool writes the spec and the test, checks the test against the running app, and opens a pull request for you to review.
+
+```mermaid
+block-beta
+    columns 7
+    U("<b>You</b><br/>describe a scenario") space PRE("<b>Pre-check</b><br/>is the app running?") space D("<b>Draft spec</b><br/>text to criteria<br/>[model=sonnet5.5]") space W("<b>Save spec</b><br/>task.md")
+    space:7
+    REV("<b>Reviewer</b><br/>may send back once<br/>[model=gpt-6.2-sol]") space R("<b>Runner</b><br/>runs and fixes<br/>[model=sonnet5.5]") space A("<b>Author</b><br/>writes the test<br/>[model=sonnet5.5]") space E("<b>Explorer</b><br/>learns the app<br/>[model=haiku5.5]")
+    space:7
+    FINAL("<b>Final run</b><br/>3 browsers") space RES("<b>Evidence</b><br/>results, screenshots") space PUB("<b>Open PR</b><br/>unless --no-pr") space M("<b>You</b><br/>review and merge")
+
+    U --> PRE
+    PRE --> D
+    D --> W
+    W --> E
+    E --> A
+    A --> R
+    R --> REV
+    REV --> FINAL
+    FINAL --> RES
+    RES --> PUB
+    PUB --> M
+
+    classDef human fill:#ede9fe,stroke:#7c3aed,stroke-width:2px,color:#1f2937
+    classDef code fill:#e0f2fe,stroke:#0284c7,stroke-width:2px,color:#1f2937
+    classDef llm fill:#fef3c7,stroke:#d97706,stroke-width:2px,color:#1f2937
+    classDef agent fill:#dcfce7,stroke:#16a34a,stroke-width:2px,color:#1f2937
+    class U,M human
+    class PRE,W,FINAL,RES,PUB code
+    class D llm
+    class E,A,R,REV agent
+```
+
+🟣 you · 🔵 plain code · 🟡 one model call · 🟢 agents, coordinated by an orchestrator agent [model=sonnet5.5]
+
 ## What the agent does
 
 ```
@@ -27,7 +64,20 @@ specs/<feature>/task.md  ──▶  agent  ──▶  e2e/<feature>.spec.ts     
 uv run e2e-test-gen generate --text "Add two todos, mark the first as done, and check that the Active filter only shows the second"
 ```
 
-After the pre-check, Claude Sonnet 5.5 turns the text into a spec. It is printed, and written to `specs/<feature>/task.md` only if you answer `y`; then the agents start from that file. An existing spec or test is never overwritten (the new one is named `<feature>-2`, and so on). Check the acceptance criteria before confirming, because they define what "passing" means. `generate` doesn't read an existing spec file: `verify` and `review` do.
+After the pre-check, Claude Sonnet 5.5 turns the text into a spec. It is printed and written to `specs/<feature>/task.md` without asking; the agents start from that file. An existing spec or test is never overwritten (the new one is named `<feature>-2`, and so on). Check the acceptance criteria in the PR, because they define what "passing" means. `generate` doesn't read an existing spec file: `verify` and `review` do.
+
+### The pull request
+
+`generate` commits the test and `specs/<feature>/` to `test/<feature>` in the target repo, pushes it and opens a PR against `main` (`E2E_BASE_BRANCH`) without asking. The repo then goes back to `main`. The description has the requirements, a results table per browser and the screenshots. To skip it and leave the files uncommitted:
+
+```bash
+uv run e2e-test-gen generate --text "..." --no-pr
+```
+
+- **Before any tokens are spent:** `gh` must be logged in, and the target repo must have an `origin` remote, no uncommitted changes, and `main` checked out and in sync. `--no-pr` skips these checks.
+- **Draft PR:** if a criterion failed or is flaky, or the final test wasn't approved by the reviewer.
+- **No PR:** if there is no test file or no verification results for this version of it.
+- **Plain code, no agent:** results come from JSON records in `.e2e-gen/results/`, not from the text in `task.md`.
 
 ## Spec format
 
@@ -74,9 +124,7 @@ flowchart TD
     U["User: --text scenario"] --> PRE{"Pre-check: playwright-cli installed, GET localhost:3000 returns 200 and page has the New todo input?"}
     PRE -- no --> STOP["Stop: ask user to run yarn dev - no tokens spent"]
     PRE -- yes --> D["Draft spec from the text<br/><i>one call to Claude Sonnet 5.5</i>"]
-    D --> C{"User confirms?"}
-    C -- no --> CANCEL["Stop: nothing written"]
-    C -- yes --> W["Write specs/feature/task.md"]
+    D --> W["Write specs/feature/task.md"]
     W --> O
     O["Orchestrator: parse requirements + acceptance criteria<br/><i>Claude Sonnet 5.5</i>"]
 
@@ -99,12 +147,13 @@ flowchart TD
     FINAL --> O
     O --> WR["Fill Verification Results + Evidences in task.md"]
     WR --> OUT["Updated task.md + generated test"]
+    OUT -- "unless --no-pr" --> PUB["Commit, push and open a PR in the target repo"]
 
     classDef agent fill:#c8e6c9,stroke:#2e7d32,color:#000
     classDef code fill:#e3f2fd,stroke:#1565c0,color:#000
     class O,E,A,R,REV agent
     class D llm
-    class PRE,STOP,CANCEL,W code
+    class PRE,STOP,W,PUB code
     classDef llm fill:#fff9c4,stroke:#f9a825,color:#000
 ```
 
@@ -255,7 +304,7 @@ Every test run then starts the app on its own, and the explorer and the tests us
 yarn dev
 
 # in this repo
-uv run e2e-test-gen generate --text "add a todo and ..."    # draft the spec, confirm, write the test, run, fix, fill results
+uv run e2e-test-gen generate --text "add a todo and ..."    # write the spec and test, run, fix, fill results, open a PR
 uv run e2e-test-gen verify specs/add-todo/task.md          # re-verify the existing test on 3 browsers, fix, fill results
 uv run e2e-test-gen review specs/add-todo/task.md          # review the existing test, change nothing
 uv run e2e-test-gen review specs/add-todo/task.md --test /fixtures/order-weak.spec.ts
@@ -273,7 +322,9 @@ Code layout (`src/e2e_test_gen/`):
 | `precheck.py` | Target repo exists, `playwright-cli` installed, app up and the right one |
 | `playwright_runner.py` | `run_playwright_tests` tool: runs one spec, turns Playwright's JSON report into a compact summary |
 | `verification.py` | `final_verification` and `update_spec_results` tools (M3) |
-| `scenario.py` | `generate`: drafts `task.md` from plain text and asks before writing it |
+| `scenario.py` | `generate`: drafts `task.md` from plain text and writes it |
+| `publish.py` | End of `generate`: branch, commit, push and open the PR |
+| `records.py` | JSON records of results and review that `publish.py` trusts |
 | `spec_file.py` | Parses acceptance criteria from `task.md` and replaces only the result sections |
 | `lint.py` | `lint_test` tool: fixed rules for generated tests |
 | `reviewer.py` | Reviewer prompt and its structured output (`ReviewResult`) |

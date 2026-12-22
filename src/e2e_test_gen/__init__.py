@@ -1,6 +1,7 @@
 """CLI entry point.
 
-  e2e-test-gen generate --text "add two todos..." # draft specs/<feature>/task.md, confirm, write the test, run, fix
+  e2e-test-gen generate --text "add two todos..." # write specs/<feature>/task.md and the test, run, fix, open a PR
+  e2e-test-gen generate --text "..." --no-pr     # same, but leave the files uncommitted
   e2e-test-gen verify specs/add-todo/task.md     # re-verify the existing test on all browsers, fix, fill results
   e2e-test-gen run e2e/example.spec.ts [--project chromium ...]
 """
@@ -115,6 +116,7 @@ def main() -> None:
     sub = parser.add_subparsers(dest="command", required=True)
     gen = sub.add_parser("generate", help="generate a test from a scenario described in text")
     gen.add_argument("--text", required=True, help="the test scenario, in plain text")
+    gen.add_argument("--no-pr", action="store_true", help="don't open a pull request with the test and evidence")
     ver = sub.add_parser("verify", help="re-verify the existing test for specs/<feature>/task.md and update its results")
     ver.add_argument("spec")
     run = sub.add_parser("run", help="run an existing test and report")
@@ -132,7 +134,8 @@ def main() -> None:
     from e2e_test_gen.precheck import run_prechecks
 
     print("Pre-check:")
-    results = run_prechecks()
+    open_pr = args.command == "generate" and not args.no_pr
+    results = run_prechecks(pull_request=open_pr)
     for r in results:
         print(f"  {'✅' if r.ok else '❌'} {r.name}: {r.detail}")
     if not all(r.ok for r in results):
@@ -153,6 +156,11 @@ def main() -> None:
     from e2e_test_gen.browser_tool import close_session
 
     feature = PurePosixPath(args.spec.lstrip("/")).parent.name if args.command != "run" else None
+    if args.command == "generate":
+        from e2e_test_gen.records import clear_record
+
+        for kind in ("results", "review"):  # only this run's facts may reach a PR
+            clear_record(feature, kind)
     agent = build_agent(feature)
     config = {"configurable": {"thread_id": str(uuid.uuid4())}, "recursion_limit": 200}
 
@@ -171,3 +179,12 @@ def main() -> None:
 
     final = agent.get_state(config).values["messages"][-1]
     print("\nReport:\n" + final.text)
+
+    if open_pr:
+        from e2e_test_gen.publish import PublishError, publish
+
+        try:
+            url = publish(feature)
+        except PublishError as e:
+            sys.exit(f"❌ no pull request: {e}")
+        print(f"\nPull request: {url}")

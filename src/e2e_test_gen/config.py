@@ -46,5 +46,11 @@ SCRATCH_DIR = PROJECT_ROOT / ".e2e-gen" / "scratch"
 # Review feedback written by the reviewer, one Markdown file per review. Mounted at
 # /reviews/. Gitignored (under .e2e-gen/) and kept across runs.
 REVIEWS_DIR = PROJECT_ROOT / ".e2e-gen" / "reviews"
+# JSON records of each run's results and review, read by publish.py.
+RESULTS_DIR = PROJECT_ROOT / ".e2e-gen" / "results"
+
+# Branch of the target repo that `generate` starts from and opens the PR against.
+BASE_BRANCH = os.environ.get("E2E_BASE_BRANCH", "main")
+
 BROWSER_SESSION = "e2e-gen"
 BROWSER_TIMEOUT_SECONDS = 60

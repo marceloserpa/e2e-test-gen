@@ -2,8 +2,8 @@
 
 This runs before the agent, as plain code around one model call: the agents still start
 from a spec file, and the orchestrator still can't write to /specs/ beyond the two result
-sections. The user confirms the spec before it is written, because its acceptance criteria
-define what "passing" means.
+sections. The spec is printed and written without asking; its acceptance criteria define
+what "passing" means, so review them in the pull request.
 """
 
 from pydantic import BaseModel, Field
@@ -64,7 +64,7 @@ def _free_feature_name(name: str) -> str:
 
 
 def create_spec(text: str) -> str:
-    """Draft a spec from `text`, ask the user to confirm, write it.
+    """Draft a spec from `text` and write it.
 
     Returns its path relative to the target repo. Raises ValueError if nothing was written.
     """
@@ -75,13 +75,7 @@ def create_spec(text: str) -> str:
     relative = f"specs/{feature}/task.md"
     content = render_spec(scenario)
 
-    print(f"\n{content}")
-    try:
-        answer = input(f"Write {TARGET_REPO / relative} and generate the test? [y/N] ")
-    except EOFError:
-        answer = ""
-    if answer.strip().lower() not in ("y", "yes"):
-        raise ValueError("cancelled, nothing was written")
+    print(f"\nWriting {TARGET_REPO / relative}:\n\n{content}")
 
     path = TARGET_REPO / relative
     path.parent.mkdir(parents=True)

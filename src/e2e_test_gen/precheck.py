@@ -6,7 +6,8 @@ import urllib.error
 import urllib.request
 from dataclasses import dataclass
 
-from e2e_test_gen.config import APP_MARKER, BASE_URL, TARGET_REPO
+from e2e_test_gen.config import APP_MARKER, BASE_BRANCH, BASE_URL, TARGET_REPO
+from e2e_test_gen.publish import PublishError, run
 
 
 @dataclass
@@ -55,8 +56,29 @@ def check_app_running(timeout: float = 30.0) -> CheckResult:
     return CheckResult(name, True, f"{BASE_URL} is up")
 
 
-def run_prechecks() -> list[CheckResult]:
+def check_pull_request() -> CheckResult:
+    """Unless `--no-pr`: fail now, not after the tokens are spent."""
+    name = "pull request"
+    try:
+        run("gh", "auth", "status")
+        run("git", "remote", "get-url", "origin")
+        if run("git", "status", "--porcelain"):
+            return CheckResult(name, False, f"uncommitted changes in {TARGET_REPO}; commit or stash them")
+        branch = run("git", "branch", "--show-current")
+        if branch != BASE_BRANCH:
+            return CheckResult(name, False, f"the target repo is on {branch!r}; switch to {BASE_BRANCH!r}")
+        run("git", "fetch", "origin", BASE_BRANCH)
+        if run("git", "rev-parse", "HEAD") != run("git", "rev-parse", f"origin/{BASE_BRANCH}"):
+            return CheckResult(name, False, f"{BASE_BRANCH} differs from origin/{BASE_BRANCH}; sync it first")
+    except PublishError as e:
+        return CheckResult(name, False, str(e))
+    return CheckResult(name, True, f"ready to open a PR against {BASE_BRANCH}")
+
+
+def run_prechecks(pull_request: bool = False) -> list[CheckResult]:
     results = [check_target_repo(), check_playwright_cli()]
     if results[0].ok:
         results.append(check_app_running())
+        if pull_request:
+            results.append(check_pull_request())
     return results
