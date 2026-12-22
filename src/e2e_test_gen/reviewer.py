@@ -20,7 +20,8 @@ from typing import Literal
 from langchain_core.tools import BaseTool, tool
 from pydantic import BaseModel, Field
 
-from e2e_test_gen.config import REVIEWS_DIR
+from e2e_test_gen.config import REVIEWS_DIR, TARGET_REPO
+from e2e_test_gen.records import file_hash, write_record
 from e2e_test_gen.spec_file import resolve_spec
 
 
@@ -83,12 +84,13 @@ def make_save_review(timestamp: str, save: bool = True) -> BaseTool:
     """
 
     @tool
-    def save_review(spec: str, markdown: str) -> str:
+    def save_review(spec: str, markdown: str, verdict: Literal["approve", "changes_requested"]) -> str:
         """Save your review as Markdown, for people to read. Call it once per review, last.
 
         Args:
             spec: The spec path, e.g. "/specs/add-todo/task.md".
             markdown: The whole review, in the format your instructions give.
+            verdict: The same verdict as in your structured answer.
         """
         try:
             _, name = resolve_spec(spec)
@@ -99,6 +101,9 @@ def make_save_review(timestamp: str, save: bool = True) -> BaseTool:
         REVIEWS_DIR.mkdir(parents=True, exist_ok=True)
         path = REVIEWS_DIR / f"{name}-{timestamp}.md"
         path.write_text(markdown.rstrip() + "\n")
+        test = TARGET_REPO / "e2e" / f"{name}.spec.ts"
+        if test.is_file():
+            write_record(name, "review", {"verdict": verdict, "test_hash": file_hash(test)})
         return f"Saved to .e2e-gen/reviews/{path.name}"
 
     return save_review
@@ -145,8 +150,8 @@ the app happens to be built. Reading anything else is denied.
    - suggestion: improves readability or maintenance; the test is sound without it.
 4. `verdict` is approve only if every criterion is ok, `lint_errors` and `other_issues`
    are empty, and no practice finding is must_fix. Otherwise it is changes_requested.
-5. Call `save_review` once with the spec path and the same review as Markdown. The tool
-   picks the file name. The Markdown has:
+5. Call `save_review` once with the spec path, the same review as Markdown and the
+   verdict. The tool picks the file name. The Markdown has:
    - a title `# Review: <test path>`, then the spec path, the test path and the verdict
    - the summary
    - `## Acceptance criteria`: per criterion, in spec order, its text, verdict, the bug

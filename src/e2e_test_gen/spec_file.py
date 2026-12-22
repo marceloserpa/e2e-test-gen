@@ -54,6 +54,18 @@ def acceptance_criteria(text: str) -> list[str]:
     return items
 
 
+def section(text: str, header: str) -> str:
+    """The text under a header (given in lower case, without the colon), up to the next one."""
+    lines, inside = [], False
+    for line in text.splitlines():
+        name = _header_name(line)
+        if name is not None:
+            inside = name == header
+        elif inside:
+            lines.append(line)
+    return "\n".join(lines).strip()
+
+
 def replace_result_sections(text: str, verification_results: str, evidences: str) -> str:
     """Return `text` with everything from the Verification Results header on replaced."""
     lines = text.splitlines()

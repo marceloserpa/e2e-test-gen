@@ -25,6 +25,7 @@ from langchain_core.tools import tool
 
 from e2e_test_gen.config import PLAYWRIGHT_PROJECTS
 from e2e_test_gen.playwright_runner import _clean, iter_tests, run_playwright
+from e2e_test_gen.records import clear_record, file_hash, write_record
 from e2e_test_gen.spec_file import acceptance_criteria, replace_result_sections, resolve_spec
 
 ICON = {"passed": "✅", "failed": "❌", "not run": "⏭️", "missing": "⚠️"}
@@ -51,6 +52,7 @@ def _verify(spec: str) -> dict[str, Any]:
         return {"error": f"no acceptance criteria found in {spec}"}
 
     test_file = f"e2e/{feature}.spec.ts"
+    clear_record(feature, "results")  # a failed run must not leave older results behind
     # One retry: a test that fails and then passes is reported as "flaky", not hidden.
     report, info = run_playwright(test_file, list(PLAYWRIGHT_PROJECTS), retries=1)
     if report is None:
@@ -105,6 +107,13 @@ def _verify(spec: str) -> dict[str, Any]:
             else:
                 continue
             evidence.append({"browser": project, "name": name, "path": str(out.relative_to(spec_path.parent))})
+
+    write_record(feature, "results", {
+        "test_hash": file_hash(spec_path.parents[2] / test_file),
+        "results": results,
+        "flaky": flaky,
+        "evidence": evidence,
+    })
 
     run_at = datetime.now().strftime("%Y-%m-%d %H:%M")
     lines = []
