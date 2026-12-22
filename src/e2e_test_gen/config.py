@@ -30,9 +30,11 @@ SKILLS_DIR = PROJECT_ROOT / "skills"
 # Mounted read-only into the agent's filesystem at /browser/.
 BROWSER_DIR = PROJECT_ROOT / ".e2e-gen" / "browser"
 
-# Model for the reviewer subagent. Any LangChain "provider:model" string works,
-# e.g. "openai:<model>" (needs OPENAI_API_KEY and permission to send code to OpenAI).
-REVIEWER_MODEL = os.environ.get("E2E_REVIEWER_MODEL", "anthropic:claude-opus-5-5")
+# Model for the reviewer subagent: OpenAI's gpt-6.2-sol by default (needs OPENAI_API_KEY;
+# the reviewer sends the spec and the test to OpenAI). A different model from the Claude
+# models that write the tests, so the review is a second opinion. Any LangChain
+# "provider:model" string works, e.g. "anthropic:claude-opus-5-5".
+REVIEWER_MODEL = os.environ.get("E2E_REVIEWER_MODEL", "openai:gpt-6.2-sol")
 
 # Test files with known flaws, used to evaluate the reviewer. Mounted at /fixtures/.
 EVAL_FIXTURES_DIR = PROJECT_ROOT / "evals" / "reviewer" / "fixtures"
@@ -40,5 +42,9 @@ EVAL_FIXTURES_DIR = PROJECT_ROOT / "evals" / "reviewer" / "fixtures"
 # Shared notes between subagents (e.g. the app map). Mounted at /scratch/.
 # On disk so you can inspect it after a run; cleared at the start of each run.
 SCRATCH_DIR = PROJECT_ROOT / ".e2e-gen" / "scratch"
+
+# Review feedback written by the reviewer, one Markdown file per review. Mounted at
+# /reviews/. Gitignored (under .e2e-gen/) and kept across runs.
+REVIEWS_DIR = PROJECT_ROOT / ".e2e-gen" / "reviews"
 BROWSER_SESSION = "e2e-gen"
 BROWSER_TIMEOUT_SECONDS = 60

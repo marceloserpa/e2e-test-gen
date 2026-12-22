@@ -70,14 +70,17 @@ def _build_request(args: argparse.Namespace) -> str:
     return f"Run the existing test {args.spec} on: {', '.join(projects)}. Report the results."
 
 
-def review_test(spec: str, test: str | None = None):
-    """Run the reviewer on its own. Returns a ReviewResult. Used by the CLI and the eval."""
+def review_test(spec: str, test: str | None = None, save_review: bool = True):
+    """Run the reviewer on its own. Returns a ReviewResult. Used by the CLI and the eval.
+
+    Saves .e2e-gen/reviews/<spec name>-<timestamp>.md unless save_review is False.
+    """
     from e2e_test_gen.agent import build_reviewer_agent
 
     feature = PurePosixPath(spec.lstrip("/")).parent.name
     test = test or f"/e2e/{feature}.spec.ts"
     spec = "/" + spec.lstrip("/")
-    result = build_reviewer_agent().invoke({
+    result = build_reviewer_agent(save_review=save_review).invoke({
         "messages": [{"role": "user", "content": f"Review the test {test} against the spec {spec}."}]
     })
     return result["structured_response"]
@@ -98,6 +101,9 @@ def _review(args: argparse.Namespace) -> None:
             print(f"    must catch: {c.bug_that_should_fail_it}\n    reason: {c.reason}")
             if c.fix:
                 print(f"    fix: {c.fix}")
+    for f in sorted(review.practice_findings, key=lambda f: f.severity != "must_fix"):
+        where = f" (line {f.line})" if f.line else ""
+        print(f"{'❌' if f.severity == 'must_fix' else '💡'} {f.area}{where}: {f.problem}\n    fix: {f.fix}")
     for e in review.lint_errors:
         print(f"❌ lint: {e}")
     for i in review.other_issues:
@@ -138,7 +144,8 @@ def main() -> None:
     from e2e_test_gen.agent import build_agent
     from e2e_test_gen.browser_tool import close_session
 
-    agent = build_agent()
+    feature = PurePosixPath(args.spec.lstrip("/")).parent.name if args.command != "run" else None
+    agent = build_agent(feature)
     config = {"configurable": {"thread_id": str(uuid.uuid4())}, "recursion_limit": 200}
 
     print(f"\nAgent: {request}")

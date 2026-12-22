@@ -52,10 +52,10 @@ The agent writes **only** the last two sections and leaves everything above them
 | Agent | Tools | Reads | Writes |
 |---|---|---|---|
 | **Orchestrator** | `task`, file tools, `final_verification`, `update_spec_results` | `task.md` | `/scratch/`; the spec's two result sections, only through `update_spec_results` |
-| **Explorer** subagent (Claude Haiku 5.5; the others use Claude Sonnet 5.5) | `browser` tool (wraps `playwright-cli`, `localhost:3000` only) + `playwright-cli` skill | running app | `/scratch/app-map.md` only |
+| **Explorer** subagent (Claude Haiku 5.5; the orchestrator, author and runner use Claude Sonnet 5.5) | `browser` tool (wraps `playwright-cli`, `localhost:3000` only) + `playwright-cli` skill | running app | `/scratch/app-map.md` only |
 | **Author** subagent | file tools + `playwright-conventions` skill (no browser, can't run tests) | `task.md`, app map | `/e2e/**` only |
 | **Runner/healer** subagent | `run_playwright_tests`, `browser` (to re-check the app), file tools + `playwright-conventions` skill | JSON results, error messages, app map | `/e2e/**` only |
-| **Reviewer** subagent (Claude Opus 5.5, set by `E2E_REVIEWER_MODEL`) | `lint_test`, file tools + `playwright-conventions` skill | spec, test, app map, app source | nothing (read-only) |
+| **Reviewer** subagent (OpenAI `gpt-6.2-sol`, set by `E2E_REVIEWER_MODEL`) | `lint_test`, `save_review`, file tools + `playwright-conventions` skill | only the spec, `/e2e/` and its skill (never the app's code) | nothing; `save_review` writes its one review file |
 
 Each subagent's tools, skills and write permissions are set separately in `agent.py`, so these limits are enforced, not just requested in the prompt. deep agents' default `general-purpose` subagent is turned off (it would inherit the orchestrator's setup and be a way around the limits).
 
@@ -78,7 +78,7 @@ flowchart TD
     RES -- no --> CLS{"Classify failure"}
     CLS -- "test bug and attempts left" --> FIX["edit_file: fix spec"] --> RUN
     CLS -- "app bug / flaky / attempts exhausted" --> FINAL
-    RES -- yes --> REV["Reviewer subagent - lint_test + does each step prove its AC?<br/><i>Claude Opus 5.5</i>"]
+    RES -- yes --> REV["Reviewer subagent - lint_test + does each step prove its AC?<br/><i>OpenAI gpt-6.2-sol</i>"]
     REV -- "changes requested (once)" --> A
     REV -- approve --> FINAL["run_playwright_tests: chromium + firefox + webkit"]
 
@@ -162,20 +162,20 @@ How it's split between code and agent:
 - **Agent (orchestrator):** if anything failed or was flaky, sends the runner back once with the failing browsers, verifies again, then adds the classification (test bug / app bug / flaky) to the draft.
 - **Code (`update_spec_results` tool):** replaces only the two sections; everything above them stays byte for byte.
 
-### Reviewer: does the test actually prove the spec?
+### Reviewer: does the test prove the spec, and is it well written?
 
 A passing test isn't necessarily a good one: an assertion can be too weak to catch the bug the acceptance criterion is about. Two layers check for that after the runner gets a pass:
 
 1. **`lint_test` (code, no LLM):** fixed rules. Errors: `waitForTimeout`, CSS/XPath locators, snapshot refs, hard-coded URLs, `.only`, `expect` inside `try`, a criterion with no step of the same title. Warnings: `toPass`, custom timeouts, `.first()/.nth()`, `force: true`.
-2. **`reviewer` subagent (Claude Opus 5.5):** read-only. For each criterion it names a realistic app bug the step must catch, then rates the step `ok`, `weak`, `wrong` or `missing`, with a code fix. Its answer is structured (`ReviewResult`, via `response_format`), so the orchestrator can act on it.
+2. **`reviewer` subagent (OpenAI `gpt-6.2-sol`):** a different model family from the Claude models that write the test, so it is a second opinion rather than the author grading itself. It changes nothing in the spec, test or app. For each criterion it names a realistic app bug the step must catch, then rates the step `ok`, `weak`, `wrong` or `missing`, with a code fix. It also reviews the whole file against Playwright and TypeScript best practices (the "Playwright best practices" and "TypeScript practices" sections of the `playwright-conventions` skill, and general practice beyond them): missing `await`, non-retrying assertions, manual waits, element handles, `any`, casts and `!`, unused code, and so on. Each practice finding is `must_fix` (makes the test unreliable or breaks a skill rule; blocks approval and goes to the author in the fix round) or `suggestion` (reported only). Its answer is structured (`ReviewResult`, via `response_format`), so the orchestrator can act on it. It reviews only the test it is given and may read only the spec, the files under `/e2e/` and its skill; reading the app's code (or anything else) is denied, so it judges the test against the spec, not the implementation. It saves the same feedback as Markdown with `save_review`: one file per execution, `.e2e-gen/reviews/<spec name>-<timestamp>.md` (gitignored), where the timestamp is when the run started. A re-review in the same run replaces that file, so it always matches the final test. The reviewer eval doesn't save files.
 
 On `changes_requested`, the orchestrator sends the findings to the author once, then the runner and reviewer again. If the test changes later (a fix after the 3-browser run), the reviewer runs again so the spec never reports a review of an older version. Criteria still flagged go into Verification Results as `⚠️ review: …`.
 
-**Evaluating the reviewer:** `evals/reviewer/fixtures/` has the add-todo test once without flaws and 5 times with one known flaw each (weak filter check, order not checked, no assertion after marking done, `toPass` workaround, CSS locator). `run_eval.py` checks the verdict and that the right criterion is flagged. Opus 5.5 scores 6/6 in about 25 seconds. To compare another model, e.g. an OpenAI one (needs `OPENAI_API_KEY` and permission to send code to OpenAI):
+**Evaluating the reviewer:** `evals/reviewer/fixtures/` has the add-todo test once without flaws and 8 times with one known flaw each: 5 about the criteria (weak filter check, order not checked, no assertion after marking done, `toPass` workaround, CSS locator) and 3 about practices (a floating `expect` with no `await`, `expect(await items.count())` instead of a web-first assertion, `any` plus a non-null-asserted element handle). `run_eval.py` checks the verdict, that the right criterion is flagged, that the practice flaws get a `must_fix` finding in the right area, and that the flawless test gets no `must_fix` finding. `gpt-6.2-sol` scores 9/9 in about 40 seconds. (Claude Opus 5.5, the earlier default, scored 6/6 on the first 6 cases, before the practice review was added; it hasn't been run on the new ones.) To compare another model:
 
 ```bash
 uv run python evals/reviewer/run_eval.py
-E2E_REVIEWER_MODEL=openai:<model> uv run python evals/reviewer/run_eval.py
+E2E_REVIEWER_MODEL=anthropic:claude-opus-5-5 uv run python evals/reviewer/run_eval.py
 ```
 
 ## Rules and approval
@@ -256,7 +256,7 @@ scripts/reset-feature.sh drag-n-drop     # any feature
 scripts/reset-feature.sh --dry-run       # show what would be removed
 ```
 
-Settings (env vars or `.env`): `E2E_TARGET_REPO` (default `../todo-list-playwright-lab`), `E2E_BASE_URL` (default `http://localhost:3000`), `E2E_APP_MARKER`.
+Settings (env vars or `.env`): `ANTHROPIC_API_KEY` (orchestrator, explorer, author, runner), `OPENAI_API_KEY` (reviewer; it sends the spec and the test to OpenAI), `E2E_REVIEWER_MODEL` (default `openai:gpt-6.2-sol`; any LangChain `provider:model`, e.g. `anthropic:claude-opus-5-5`), `E2E_TARGET_REPO` (default `../todo-list-playwright-lab`), `E2E_BASE_URL` (default `http://localhost:3000`), `E2E_APP_MARKER`.
 
 Code layout (`src/e2e_test_gen/`):
 
@@ -281,6 +281,7 @@ Agent filesystem (`CompositeBackend`):
 | `/scratch/` | `.e2e-gen/scratch/` in this repo, cleared at the start of each run (read `app-map.md` there after a run) | write: orchestrator and explorer |
 | `/skills/` | `skills/` in this repo (`browser/`, `testing/`) | read |
 | `/browser/` | `.e2e-gen/browser/` (playwright-cli snapshots and screenshots) | read |
+| `/reviews/` | `.e2e-gen/reviews/` (one review per run, `<spec name>-<timestamp>.md`, kept across runs) | read; written only by the reviewer's `save_review` tool |
 
 ## Milestones
 
@@ -290,5 +291,5 @@ Agent filesystem (`CompositeBackend`):
 | M1 ✅ | Add the `browser` tool (playwright-cli) and its skill; generate and run a test for a simple spec (e.g. add todo / mark as done) |
 | M2 ✅ | Split into explorer, author and runner subagents; add the `playwright-conventions` skill and write permissions |
 | M3 ✅ | Heal loop and final run on all 3 browsers (one retry, flaky detection); fill in `Verification Results` / `Evidences` in `task.md` with screenshots in `specs/<feature>/evidence/` |
-| Reviewer ✅ | `lint_test` + Opus 5.5 reviewer subagent in the loop; reviewer eval (6/6) |
+| Reviewer ✅ | `lint_test` + `gpt-6.2-sol` reviewer subagent in the loop; reviewer eval (9/9, incl. Playwright/TypeScript practice cases) |
 | M4 | `specs/drag-n-drop` end to end. Evals: do the tests catch a deliberately broken app |
