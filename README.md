@@ -47,6 +47,14 @@ A spec is `specs/<feature>/task.md` in the target repo, for example `specs/drag-
 
 The agent writes **only** the last two sections and leaves everything above them unchanged.
 
+### Or describe the scenario in text
+
+```bash
+uv run e2e-test-gen generate --text "Add two todos, mark the first as done, and check that the Active filter only shows the second"
+```
+
+After the pre-check, Claude Sonnet 5.5 turns the text into a spec in the format above. It is printed, and written to `specs/<feature>/task.md` only if you answer `y`; then `generate` carries on as usual. An existing spec or test is never overwritten (the new one is named `<feature>-2`, and so on). Check the acceptance criteria before confirming, because they define what "passing" means. To change them later, edit the file and run `generate specs/<feature>/task.md`.
+
 ## Architecture
 
 | Agent | Tools | Reads | Writes |
@@ -241,6 +249,7 @@ yarn dev
 
 # in this repo
 uv run e2e-test-gen generate specs/add-todo/task.md        # explore, write e2e/add-todo.spec.ts, run, fix, fill results
+uv run e2e-test-gen generate --text "add a todo and ..."    # same, starting from a scenario in plain text
 uv run e2e-test-gen verify specs/add-todo/task.md          # re-verify the existing test on 3 browsers, fix, fill results
 uv run e2e-test-gen review specs/add-todo/task.md          # review the existing test, change nothing
 uv run e2e-test-gen review specs/add-todo/task.md --test /fixtures/order-weak.spec.ts
@@ -266,6 +275,7 @@ Code layout (`src/e2e_test_gen/`):
 | `precheck.py` | Target repo exists, `playwright-cli` installed, app up and the right one |
 | `playwright_runner.py` | `run_playwright_tests` tool: runs one spec, turns Playwright's JSON report into a compact summary |
 | `verification.py` | `final_verification` and `update_spec_results` tools (M3) |
+| `scenario.py` | `generate --text`: drafts `task.md` from plain text and asks before writing it |
 | `spec_file.py` | Parses acceptance criteria from `task.md` and replaces only the result sections |
 | `lint.py` | `lint_test` tool: fixed rules for generated tests |
 | `reviewer.py` | Reviewer prompt and its structured output (`ReviewResult`) |
